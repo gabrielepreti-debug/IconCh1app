@@ -27,6 +27,7 @@ import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -153,6 +154,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = WeakReference(this)
         startForegroundNotification()
         showOverlay()
 
@@ -177,6 +179,10 @@ class OverlayService : Service() {
         mainHandler.removeCallbacks(tickRunnable)
         mainHandler.postDelayed(tickRunnable, tickIntervalMs)
         return START_STICKY
+    }
+
+    private fun applySuppression(suppressed: Boolean) {
+        overlayView?.visibility = if (suppressed) View.GONE else View.VISIBLE
     }
 
     private fun startLocationUpdates() {
@@ -295,6 +301,7 @@ class OverlayService : Service() {
             textSize = 10f
             typeface = Typeface.MONOSPACE
             setHorizontallyScrolling(false)
+            visibility = if (suppressedFlag) View.GONE else View.VISIBLE
             setOnTouchListener(object : View.OnTouchListener {
                 private var initialX = 0
                 private var initialY = 0
@@ -358,11 +365,24 @@ class OverlayService : Service() {
         }
         overlayView = null
         overlayParams = null
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
         super.onDestroy()
     }
 
     companion object {
         const val EXTRA_LAT = "extra_lat"
         const val EXTRA_LON = "extra_lon"
+
+        private var suppressedFlag = false
+        private var activeInstance: WeakReference<OverlayService>? = null
+
+        fun setSuppressed(suppressed: Boolean) {
+            suppressedFlag = suppressed
+            activeInstance?.get()?.let { svc ->
+                svc.mainHandler.post { svc.applySuppression(suppressed) }
+            }
+        }
     }
 }
