@@ -140,26 +140,26 @@ internal class WindFieldView(
     private var isTwoFinger = false
     private val stepPx = 110f
 
-    private val paintScrim = Paint().apply { color = 0x550B1120.toInt() }
+    private val paintScrim = Paint().apply { color = Color.argb(0x55, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paintGrid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99FFFFFF
+        color = Color.argb(0x99, 0xFF, 0xFF, 0xFF)
         strokeWidth = 2f
     }
     private val paintArrow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xF8F8FAFC.toInt()
+        color = Color.argb(0xF8, 0xF8, 0xFA, 0xFC)
         strokeWidth = 4.5f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val paintHudBg = Paint().apply { color = 0xD80F172A.toInt() }
+    private val paintHudBg = Paint().apply { color = Color.argb(0xD8, 0x0F, 0x17, 0x2A) }
     private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 32f
         typeface = Typeface.MONOSPACE
     }
     private val paintSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFE2E8F0.toInt()
+        color = Color.argb(0xFF, 0xE2, 0xE8, 0xF0)
         textSize = 24f
         typeface = Typeface.MONOSPACE
     }
@@ -274,7 +274,7 @@ internal class WindFieldView(
         canvas.drawText(info, 24f, 60f, paintText)
         canvas.drawText("1 dito: Mappa | 2 dita <-/-> Ora ^/v Quota", 24f, 108f, paintSmall)
 
-        canvas.drawRect(width - 126f, 18f, width - 18f, 108f, Paint().apply { color = 0xFF991B1B.toInt() })
+        canvas.drawRect(width - 126f, 18f, width - 18f, 108f, Paint().apply { color = Color.argb(0xFF, 0x99, 0x1B, 0x1B) })
         canvas.drawText("X", width - 84f, 74f, paintText)
 
         val barTop = height - 66f
