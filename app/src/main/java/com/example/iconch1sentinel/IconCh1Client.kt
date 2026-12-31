@@ -7,6 +7,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -114,7 +116,7 @@ object IconCh1Client {
         centerLat: Double,
         centerLon: Double,
         gridSize: Int = MAX_GRID_SIZE,
-        spanKm: Double = 50.0
+        spanKm: Double = 30.0
     ): List<GridPointWind> {
         val n = gridSize.coerceIn(3, MAX_GRID_SIZE)
         val safeSpanKm = spanKm.coerceIn(10.0, 160.0)
@@ -156,7 +158,7 @@ object IconCh1Client {
                 lats = lats,
                 lons = lons,
                 includeThermodynamics = false,
-                forecastDays = 1
+                forecastDays = 2
             )
             try {
                 val body = httpGet(url)
@@ -259,18 +261,36 @@ object IconCh1Client {
         return listOf(GridPointWind(lat, lon, slots))
     }
 
-    private fun parseSlots(hourly: JSONObject, current: JSONObject?): List<HourSlot> {
-        val times = hourly.optJSONArray("time") ?: return emptyList()
-        val currentTime = current?.optString("time", "") ?: ""
-        var baseIdx = 0
-        if (currentTime.isNotEmpty()) {
-            for (i in 0 until times.length()) {
-                if (times.optString(i) >= currentTime) {
-                    baseIdx = i
-                    break
-                }
+    private fun findBaseHourIndex(times: JSONArray, current: JSONObject?): Int {
+        val currentTime = current?.optString("time", "")?.trim().orEmpty()
+        val target = if (currentTime.isNotEmpty()) {
+            currentTime
+        } else {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:00", Locale.US).format(Date())
+        }
+
+        val targetPrefix = target.take(13) // "YYYY-MM-DDTHH"
+        var prefixIdx = -1
+        for (i in 0 until times.length()) {
+            val t = times.optString(i)
+            if (t == target) return i
+            if (prefixIdx == -1 && t.startsWith(targetPrefix)) {
+                prefixIdx = i
             }
         }
+        if (prefixIdx >= 0) return prefixIdx
+
+        for (i in 0 until times.length()) {
+            if (times.optString(i) >= target) return i
+        }
+        return 0
+    }
+
+    private fun parseSlots(hourly: JSONObject, current: JSONObject?): List<HourSlot> {
+        val times = hourly.optJSONArray("time") ?: return emptyList()
+        if (times.length() == 0) return emptyList()
+
+        val baseIdx = findBaseHourIndex(times, current)
 
         val offsets = listOf(
             -1 to "-1h",
@@ -284,7 +304,8 @@ object IconCh1Client {
             val idx = baseIdx + off
             if (idx !in 0 until times.length()) continue
 
-            val tLabel = times.optString(idx).substringAfter("T", times.optString(idx)).take(5)
+            val rawTime = times.optString(idx)
+            val tLabel = rawTime.substringAfter("T", rawTime).take(5)
             val temp2m = if (off == 0 && current != null && current.has("temperature_2m")) {
                 current.optDouble("temperature_2m")
             } else {
