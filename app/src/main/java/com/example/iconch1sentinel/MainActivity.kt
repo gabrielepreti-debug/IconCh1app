@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -21,7 +22,8 @@ class MainActivity : AppCompatActivity() {
                     )
                     startActivity(intent)
                 } else {
-                    startService(Intent(this@MainActivity, OverlayService::class.java))
+                    val intent = Intent(this@MainActivity, OverlayService::class.java)
+                    ContextCompat.startForegroundService(this@MainActivity, intent)
                 }
             }
         }
