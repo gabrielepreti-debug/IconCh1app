@@ -26,6 +26,7 @@ import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class WindMapActivity : AppCompatActivity() {
@@ -49,8 +50,7 @@ class WindMapActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        // Sostituisci con un provider tile che non richieda API key (o tile locali in cache)
-        val fallbackTiles = XYTileSource(
+        val topoTiles = XYTileSource(
             "OpenTopoMap",
             0,
             17,
@@ -64,9 +64,10 @@ class WindMapActivity : AppCompatActivity() {
         )
 
         val map = MapView(this).apply {
-            setTileSource(fallbackTiles)
-            setMultiTouchControls(true)
-            controller.setZoom(7.8)
+            setTileSource(topoTiles)
+            setMultiTouchControls(false)
+            isClickable = false
+            controller.setZoom(9.6)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -93,7 +94,7 @@ class WindMapActivity : AppCompatActivity() {
         setContentView(root)
 
         thread(name = "WindGridFetch") {
-            val grid = IconCh1Client.fetchWindGrid(lat, lon, stepDeg = 0.28)
+            val grid = IconCh1Client.fetchWindGrid(lat, lon, stepDeg = 0.11)
             runOnUiThread { overlay.setGrid(grid) }
         }
     }
@@ -138,22 +139,41 @@ internal class WindFieldView(
     private var lastStepY = 0f
     private var gestureAxis: Char? = null
     private var movedTotal = 0f
-    private var isTwoFinger = false
-    private val stepPx = 110f
+    private val stepPx = 90f
 
-    private val paintScrim = Paint().apply { color = Color.argb(0x38, 0x0B, 0x11, 0x20) }
+    private val paintScrim = Paint().apply { color = Color.argb(0x28, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val paintGrid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(0xAA, 0xFF, 0xFF, 0xFF)
-        strokeWidth = 2f
-    }
-    private val paintArrow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(0xFA, 0xF8, 0xFA, 0xFC)
-        strokeWidth = 4.5f
+
+    private val paintArrowOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(0xE6, 0x0F, 0x17, 0x2A)
+        strokeWidth = 9.5f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val paintHudBg = Paint().apply { color = Color.argb(0xD8, 0x0F, 0x17, 0x2A) }
+    private val paintArrowColor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 5.5f
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val paintNodeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val paintNodeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(0xF0, 0x0F, 0x17, 0x2A)
+        strokeWidth = 2.5f
+        style = Paint.Style.STROKE
+    }
+    private val paintLabelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(0xC8, 0x0F, 0x17, 0x2A)
+        style = Paint.Style.FILL
+    }
+    private val paintLabelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 20f
+        typeface = Typeface.MONOSPACE
+    }
+
+    private val paintHudBg = Paint().apply { color = Color.argb(0xE0, 0x0F, 0x17, 0x2A) }
     private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 32f
@@ -182,7 +202,7 @@ internal class WindFieldView(
         super.onSizeChanged(w, h, oldw, oldh)
         heatmapBitmap?.recycle()
         heatmapBitmap = if (w > 0 && h > 0) {
-            Bitmap.createBitmap((w / 6).coerceAtLeast(1), (h / 6).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap((w / 2).coerceAtLeast(1), (h / 2).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         } else {
             null
         }
@@ -210,13 +230,12 @@ internal class WindFieldView(
         val proj = mapView.projection
         val screenCoords = samples.map { (pt, slot, lv) ->
             proj.toPixels(GeoPoint(pt.lat, pt.lon), scratchPoint)
-            val px = scratchPoint.x.toFloat()
-            val py = scratchPoint.y.toFloat()
-            QuadSample(pt.lat, pt.lon, px, py, slot, lv)
+            QuadSample(pt.lat, pt.lon, scratchPoint.x.toFloat(), scratchPoint.y.toFloat(), slot, lv)
         }
 
+        // Halo locale molto leggero attorno a ciascun punto (non un muro uniforme)
         if (dirtyHeatmap) {
-            renderHeatmapProjected(screenCoords)
+            renderLocalHalos(screenCoords)
             dirtyHeatmap = false
         }
         heatmapBitmap?.let { bmp ->
@@ -224,32 +243,55 @@ internal class WindFieldView(
         }
 
         for (s in screenCoords) {
-            canvas.drawCircle(s.px, s.py, 4.5f, paintGrid)
-            val dir = s.level.dirDeg ?: continue
             val speed = s.level.speedKmh ?: 0.0
-            val len = (22.0 + speed * 1.0).coerceAtMost(90.0).toFloat()
-            val rad = ((dir + 180.0) % 360.0) * PI / 180.0
-            val ex = s.px + (sin(rad) * len).toFloat()
-            val ey = s.py - (cos(rad) * len).toFloat()
+            val windCol = IconCh1Client.windColorArgb(speed)
+            paintArrowColor.color = windCol
+            paintNodeFill.color = windCol
 
-            canvas.drawLine(s.px, s.py, ex, ey, paintArrow)
-            val headLen = 15f
-            val leftRad = rad + PI * 0.82
-            val rightRad = rad - PI * 0.82
-            val p = Path().apply {
-                moveTo(ex, ey)
-                lineTo(ex + (sin(leftRad) * headLen).toFloat(), ey - (cos(leftRad) * headLen).toFloat())
-                moveTo(ex, ey)
-                lineTo(ex + (sin(rightRad) * headLen).toFloat(), ey - (cos(rightRad) * headLen).toFloat())
+            val dir = s.level.dirDeg
+            if (dir != null) {
+                val len = (24.0 + speed * 1.1).coerceAtMost(96.0).toFloat()
+                val rad = ((dir + 180.0) % 360.0) * PI / 180.0
+                val ex = s.px + (sin(rad) * len).toFloat()
+                val ey = s.py - (cos(rad) * len).toFloat()
+
+                val headLen = 16f
+                val leftRad = rad + PI * 0.82
+                val rightRad = rad - PI * 0.82
+                val p = Path().apply {
+                    moveTo(s.px, s.py)
+                    lineTo(ex, ey)
+                    moveTo(ex, ey)
+                    lineTo(ex + (sin(leftRad) * headLen).toFloat(), ey - (cos(leftRad) * headLen).toFloat())
+                    moveTo(ex, ey)
+                    lineTo(ex + (sin(rightRad) * headLen).toFloat(), ey - (cos(rightRad) * headLen).toFloat())
+                }
+                canvas.drawPath(p, paintArrowOutline)
+                canvas.drawPath(p, paintArrowColor)
             }
-            canvas.drawPath(p, paintArrow)
+
+            canvas.drawCircle(s.px, s.py, 8.5f, paintNodeFill)
+            canvas.drawCircle(s.px, s.py, 8.5f, paintNodeStroke)
+
+            val kmhTxt = "${speed.roundToInt()}"
+            val tw = paintLabelText.measureText(kmhTxt)
+            canvas.drawRoundRect(
+                s.px - tw / 2f - 6f,
+                s.py + 12f,
+                s.px + tw / 2f + 6f,
+                s.py + 38f,
+                6f,
+                6f,
+                paintLabelBg
+            )
+            canvas.drawText(kmhTxt, s.px - tw / 2f, s.py + 32f, paintLabelText)
         }
 
         proj.toPixels(GeoPoint(centerLat, centerLon), scratchPoint)
         canvas.drawCircle(
             scratchPoint.x.toFloat(),
             scratchPoint.y.toFloat(),
-            15f,
+            18f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 style = Paint.Style.STROKE
@@ -273,7 +315,7 @@ internal class WindFieldView(
         )
         canvas.drawRect(0f, 0f, width.toFloat(), 138f, paintHudBg)
         canvas.drawText(info, 24f, 60f, paintText)
-        canvas.drawText("1 dito: Mappa | 2 dita <-/-> Ora ^/v Quota", 24f, 108f, paintSmall)
+        canvas.drawText("<-/-> Ora   ^/v Quota (Zoom bloccato)", 24f, 108f, paintSmall)
 
         canvas.drawRect(width - 126f, 18f, width - 18f, 108f, Paint().apply { color = Color.argb(0xFF, 0x99, 0x1B, 0x1B) })
         canvas.drawText("X", width - 84f, 74f, paintText)
@@ -293,13 +335,15 @@ internal class WindFieldView(
         canvas.drawText("80+ km/h", width - 160f, barTop - 8f, paintSmall)
     }
 
-    private fun renderHeatmapProjected(coords: List<QuadSample>) {
+    private fun renderLocalHalos(coords: List<QuadSample>) {
         val bmp = heatmapBitmap ?: return
         val bw = bmp.width
         val bh = bmp.height
         val pixels = IntArray(bw * bh)
         val scaleX = width.toDouble() / bw.coerceAtLeast(1)
         val scaleY = height.toDouble() / bh.coerceAtLeast(1)
+        val radius = 58.0
+        val r2Max = radius * radius
 
         val pts = coords.map {
             Triple(it.px / scaleX, it.py / scaleY, it.level.speedKmh ?: 0.0)
@@ -309,83 +353,68 @@ internal class WindFieldView(
             val ny = y.toDouble()
             for (x in 0 until bw) {
                 val nx = x.toDouble()
-                var num = 0.0
-                var den = 0.0
+                var bestColor = 0
+                var bestAlpha = 0
                 for ((px, py, speed) in pts) {
-                    val d2 = (nx - px) * (nx - px) + (ny - py) * (ny - py) + 64.0
-                    val w = 1.0 / (d2 * d2)
-                    num += speed * w
-                    den += w
+                    val dx = nx - px
+                    val dy = ny - py
+                    val d2 = dx * dx + dy * dy
+                    if (d2 >= r2Max) continue
+                    val falloff = 1.0 - (d2 / r2Max)
+                    val alpha = (falloff * falloff * 0x72).toInt().coerceIn(0, 0x72)
+                    if (alpha > bestAlpha) {
+                        bestAlpha = alpha
+                        bestColor = IconCh1Client.windColorArgb(speed)
+                    }
                 }
-                val c = IconCh1Client.windColorArgb(num / den)
-                pixels[y * bw + x] = (0x88 shl 24) or (c and 0x00FFFFFF)
+                if (bestAlpha > 0) {
+                    pixels[y * bw + x] = (bestAlpha shl 24) or (bestColor and 0x00FFFFFF)
+                }
             }
         }
         bmp.setPixels(pixels, 0, bw, 0, 0, bw, bh)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_UP && movedTotal < 25f && event.x >= width - 136f && event.y <= 118f) {
-            onClose()
-            return true
-        }
-
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = event.x; downY = event.y
-                lastStepX = event.x; lastStepY = event.y
+                downX = event.x
+                downY = event.y
+                lastStepX = event.x
+                lastStepY = event.y
                 gestureAxis = null
                 movedTotal = 0f
-                isTwoFinger = false
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                if (event.pointerCount >= 2) {
-                    isTwoFinger = true
-                    lastStepX = event.getX(0)
-                    lastStepY = event.getY(0)
-                    gestureAxis = null
-                }
+                return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (isTwoFinger && event.pointerCount >= 2) {
-                    val x = event.getX(0)
-                    val y = event.getY(0)
-                    val dx = x - lastStepX
-                    val dy = y - lastStepY
-                    if (gestureAxis == null && (abs(dx) > 25f || abs(dy) > 25f)) {
-                        gestureAxis = if (abs(dx) >= abs(dy)) 'X' else 'Y'
-                    }
-                    val maxHours = (grid.firstOrNull()?.slots?.size ?: 1).coerceAtLeast(1)
-                    if (gestureAxis == 'X' && abs(dx) >= stepPx) {
-                        hourIndex = (hourIndex + if (dx < 0) 1 else -1).coerceIn(0, maxHours - 1)
-                        lastStepX = x
-                        dirtyHeatmap = true
-                        invalidate()
-                        return true
-                    } else if (gestureAxis == 'Y' && abs(dy) >= stepPx) {
-                        levelIndex = (levelIndex + if (dy < 0) 1 else -1).coerceIn(0, levelNames.lastIndex)
-                        lastStepY = y
-                        dirtyHeatmap = true
-                        invalidate()
-                        return true
-                    }
-                    return true
-                }
                 val dx = event.x - lastStepX
                 val dy = event.y - lastStepY
                 movedTotal += abs(dx) + abs(dy)
-                lastStepX = event.x
-                lastStepY = event.y
-                dirtyHeatmap = true
-                invalidate()
+                if (gestureAxis == null && (abs(event.x - downX) > 28f || abs(event.y - downY) > 28f)) {
+                    gestureAxis = if (abs(event.x - downX) >= abs(event.y - downY)) 'X' else 'Y'
+                }
+                val maxHours = (grid.firstOrNull()?.slots?.size ?: 1).coerceAtLeast(1)
+                if (gestureAxis == 'X' && abs(dx) >= stepPx) {
+                    hourIndex = (hourIndex + if (dx < 0) 1 else -1).coerceIn(0, maxHours - 1)
+                    lastStepX = event.x
+                    dirtyHeatmap = true
+                    invalidate()
+                } else if (gestureAxis == 'Y' && abs(dy) >= stepPx) {
+                    levelIndex = (levelIndex + if (dy < 0) 1 else -1).coerceIn(0, levelNames.lastIndex)
+                    lastStepY = event.y
+                    dirtyHeatmap = true
+                    invalidate()
+                }
+                return true
             }
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
-                if (event.pointerCount <= 1) isTwoFinger = false
-                dirtyHeatmap = true
-                invalidate()
+            MotionEvent.ACTION_UP -> {
+                if (movedTotal < 25f && event.x >= width - 136f && event.y <= 118f) {
+                    onClose()
+                }
+                return true
             }
         }
-        return mapView.dispatchTouchEvent(event)
+        return false
     }
 
     private data class QuadSample(
