@@ -54,6 +54,12 @@ data class HourSlot(
     val levels: List<LevelWind>
 )
 
+data class GridPointWind(
+    val lat: Double,
+    val lon: Double,
+    val slots: List<HourSlot>
+)
+
 data class IconCh1Snapshot(
     val observedTime: String?,
     val temperatureC: Double?,
@@ -177,10 +183,10 @@ object IconCh1Client {
                         val t600 = hT600.optDoubleAt(i)
 
                         val zSfc = ((elevationM ?: 0) + 2).toDouble()
-                        val layerS925 = makeLayer("→925", tSlot, zSfc, t925, z925.toDouble())
-                        val layer925to850 = makeLayer("→850", t925, z925.toDouble(), t850, z850.toDouble())
-                        val layer850to700 = makeLayer("→700", t850, z850.toDouble(), t700, z700.toDouble())
-                        val layer700to600 = makeLayer("→600", t700, z700.toDouble(), t600, z600.toDouble())
+                        val layerS925 = makeLayer("->925", tSlot, zSfc, t925, z925.toDouble())
+                        val layer925to850 = makeLayer("->850", t925, z925.toDouble(), t850, z850.toDouble())
+                        val layer850to700 = makeLayer("->700", t850, z850.toDouble(), t700, z700.toDouble())
+                        val layer700to600 = makeLayer("->600", t700, z700.toDouble(), t600, z600.toDouble())
 
                         val layers = listOfNotNull(layerS925, layer925to850, layer850to700, layer700to600)
 
@@ -261,6 +267,136 @@ object IconCh1Client {
         } finally {
             connection.disconnect()
         }
+    }
+
+    fun fetchWindGrid(centerLat: Double, centerLon: Double, stepDeg: Double = 0.14): List<GridPointWind> {
+        val offsets = listOf(-2, -1, 0, 1, 2)
+        val coords = mutableListOf<Pair<Double, Double>>()
+        for (dy in offsets) {
+            for (dx in offsets) {
+                coords.add((centerLat + dy * stepDeg) to (centerLon + dx * stepDeg))
+            }
+        }
+        val lats = coords.joinToString(",") { String.format(Locale.US, "%.3f", it.first) }
+        val lons = coords.joinToString(",") { String.format(Locale.US, "%.3f", it.second) }
+
+        val urlString = "https://api.open-meteo.com/v1/forecast" +
+            "?latitude=$lats&longitude=$lons" +
+            "&hourly=temperature_2m,dew_point_2m,relative_humidity_2m,cape,convective_inhibition," +
+            "wind_speed_10m,wind_direction_10m,wind_gusts_10m," +
+            "temperature_925hPa,wind_speed_925hPa,wind_direction_925hPa,geopotential_height_925hPa," +
+            "temperature_850hPa,wind_speed_850hPa,wind_direction_850hPa,geopotential_height_850hPa," +
+            "temperature_700hPa,wind_speed_700hPa,wind_direction_700hPa,geopotential_height_700hPa," +
+            "temperature_600hPa,wind_speed_600hPa,wind_direction_600hPa,geopotential_height_600hPa" +
+            "&models=icon_seamless&wind_speed_unit=kmh&forecast_days=2&timezone=auto"
+
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 12_000
+        }
+
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+            if (code !in 200..299) return emptyList()
+
+            val array = if (body.trimStart().startsWith("[")) JSONArray(body) else JSONArray().put(JSONObject(body))
+            val nowHour = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH"))
+            val out = mutableListOf<GridPointWind>()
+
+            for (p in 0 until array.length()) {
+                val root = array.optJSONObject(p) ?: continue
+                val lat = root.optDouble("latitude", centerLat)
+                val lon = root.optDouble("longitude", centerLon)
+                val elev = root.optDoubleOrNull("elevation")?.roundToInt()
+                val hourly = root.optJSONObject("hourly") ?: continue
+                val times = hourly.optJSONArray("time") ?: continue
+                val idx = findClosestHourIndex(times, nowHour).coerceAtLeast(0)
+
+                val hTemp = hourly.optJSONArray("temperature_2m")
+                val hDew = hourly.optJSONArray("dew_point_2m")
+                val hRh = hourly.optJSONArray("relative_humidity_2m")
+                val hCape = hourly.optJSONArray("cape")
+                val hCin = hourly.optJSONArray("convective_inhibition")
+                val hWind = hourly.optJSONArray("wind_speed_10m")
+                val hDir = hourly.optJSONArray("wind_direction_10m")
+                val hGust = hourly.optJSONArray("wind_gusts_10m")
+                val hT925 = hourly.optJSONArray("temperature_925hPa")
+                val hW925 = hourly.optJSONArray("wind_speed_925hPa")
+                val hD925 = hourly.optJSONArray("wind_direction_925hPa")
+                val hZ925 = hourly.optJSONArray("geopotential_height_925hPa")
+                val hT850 = hourly.optJSONArray("temperature_850hPa")
+                val hW850 = hourly.optJSONArray("wind_speed_850hPa")
+                val hD850 = hourly.optJSONArray("wind_direction_850hPa")
+                val hZ850 = hourly.optJSONArray("geopotential_height_850hPa")
+                val hT700 = hourly.optJSONArray("temperature_700hPa")
+                val hW700 = hourly.optJSONArray("wind_speed_700hPa")
+                val hD700 = hourly.optJSONArray("wind_direction_700hPa")
+                val hZ700 = hourly.optJSONArray("geopotential_height_700hPa")
+                val hT600 = hourly.optJSONArray("temperature_600hPa")
+                val hW600 = hourly.optJSONArray("wind_speed_600hPa")
+                val hD600 = hourly.optJSONArray("wind_direction_600hPa")
+                val hZ600 = hourly.optJSONArray("geopotential_height_600hPa")
+
+                val slots = mutableListOf<HourSlot>()
+                for ((delta, tag) in listOf(-1 to "-1h", 0 to "ORA", 1 to "+1h", 2 to "+2h")) {
+                    val i = idx + delta
+                    if (i !in 0 until times.length()) continue
+                    val hh = times.optString(i).substringAfter("T", "").take(5)
+                    val tSlot = hTemp.optDoubleAt(i)
+                    val dewSlot = hDew.optDoubleAt(i)
+                    val rhSlot = hRh.optDoubleAt(i)
+                    val z925 = hZ925.optDoubleAt(i)?.roundToInt() ?: 800
+                    val z850 = hZ850.optDoubleAt(i)?.roundToInt() ?: 1500
+                    val z700 = hZ700.optDoubleAt(i)?.roundToInt() ?: 3000
+                    val z600 = hZ600.optDoubleAt(i)?.roundToInt() ?: 4200
+                    val levels = listOf(
+                        LevelWind("10m", elev?.plus(10) ?: 10, hWind.optDoubleAt(i), hGust.optDoubleAt(i), hDir.optDoubleAt(i), tSlot),
+                        LevelWind("${z925}m", z925, hW925.optDoubleAt(i), null, hD925.optDoubleAt(i), hT925.optDoubleAt(i)),
+                        LevelWind("${z850}m", z850, hW850.optDoubleAt(i), null, hD850.optDoubleAt(i), hT850.optDoubleAt(i)),
+                        LevelWind("${z700}m", z700, hW700.optDoubleAt(i), null, hD700.optDoubleAt(i), hT700.optDoubleAt(i)),
+                        LevelWind("${z600}m", z600, hW600.optDoubleAt(i), null, hD600.optDoubleAt(i), hT600.optDoubleAt(i))
+                    )
+                    slots.add(
+                        HourSlot(
+                            tag = tag, timeLabel = hh,
+                            wind10mKmh = hWind.optDoubleAt(i), gust10mKmh = hGust.optDoubleAt(i), dir10mDeg = hDir.optDoubleAt(i),
+                            rhPct = rhSlot, tempC = tSlot, capeJkg = hCape.optDoubleAt(i), cinJkg = hCin.optDoubleAt(i),
+                            isFogOrSaturated = (rhSlot != null && rhSlot >= 97.0),
+                            lapseRateCPerKm = null, layerStabilities = emptyList(),
+                            cloudBaseAglM = null, cloudBaseAslM = null, levels = levels
+                        )
+                    )
+                }
+                if (slots.isNotEmpty()) out.add(GridPointWind(lat, lon, slots))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun windColorArgb(speedKmh: Double?): Int {
+        val v = (speedKmh ?: 0.0).coerceAtLeast(0.0)
+        return when {
+            v < 12.0 -> lerpColor(0xFF86EFAC.toInt(), 0xFF22C55E.toInt(), (v / 12.0).toFloat())
+            v < 25.0 -> lerpColor(0xFF22C55E.toInt(), 0xFFFACC15.toInt(), ((v - 12.0) / 13.0).toFloat())
+            v < 45.0 -> lerpColor(0xFFFACC15.toInt(), 0xFFEF4444.toInt(), ((v - 25.0) / 20.0).toFloat())
+            else -> lerpColor(0xFFEF4444.toInt(), 0xFFA855F7.toInt(), ((v - 45.0) / 30.0).coerceIn(0.0, 1.0).toFloat())
+        }
+    }
+
+    private fun lerpColor(c1: Int, c2: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        val a = (((c1 ushr 24) and 0xFF) + ((((c2 ushr 24) and 0xFF) - ((c1 ushr 24) and 0xFF)) * f)).toInt()
+        val r = (((c1 ushr 16) and 0xFF) + ((((c2 ushr 16) and 0xFF) - ((c1 ushr 16) and 0xFF)) * f)).toInt()
+        val g = (((c1 ushr 8) and 0xFF) + ((((c2 ushr 8) and 0xFF) - ((c1 ushr 8) and 0xFF)) * f)).toInt()
+        val b = ((c1 and 0xFF) + (((c2 and 0xFF) - (c1 and 0xFF)) * f)).toInt()
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 
     private fun makeLayer(
