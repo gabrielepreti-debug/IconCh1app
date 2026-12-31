@@ -325,7 +325,12 @@ class OverlayService : Service() {
                         }
                         MotionEvent.ACTION_UP -> {
                             if (!moved) {
-                                triggerFetch(force = true)
+                                val mapIntent = Intent(this@OverlayService, WindMapActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    putExtra(EXTRA_LAT, currentLat)
+                                    putExtra(EXTRA_LON, currentLon)
+                                }
+                                startActivity(mapIntent)
                                 v.performClick()
                             }
                             return true
