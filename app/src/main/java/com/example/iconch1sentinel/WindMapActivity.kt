@@ -26,6 +26,7 @@ import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -67,7 +68,7 @@ class WindMapActivity : AppCompatActivity() {
             setTileSource(topoTiles)
             setMultiTouchControls(false)
             isClickable = false
-            controller.setZoom(9.6)
+            controller.setZoom(11.0)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -93,8 +94,9 @@ class WindMapActivity : AppCompatActivity() {
 
         setContentView(root)
 
+        // ~50 km di span con 5x5 nodi (se vuoi più densità, alza stepDeg in IconCh1Client a 7x7)
         thread(name = "WindGridFetch") {
-            val grid = IconCh1Client.fetchWindGrid(lat, lon, stepDeg = 0.11)
+            val grid = IconCh1Client.fetchWindGrid(lat, lon, stepDeg = 0.10)
             runOnUiThread { overlay.setGrid(grid) }
         }
     }
@@ -141,17 +143,17 @@ internal class WindFieldView(
     private var movedTotal = 0f
     private val stepPx = 90f
 
-    private val paintScrim = Paint().apply { color = Color.argb(0x28, 0x0B, 0x11, 0x20) }
+    private val paintScrim = Paint().apply { color = Color.argb(0x24, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val paintArrowOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(0xE6, 0x0F, 0x17, 0x2A)
-        strokeWidth = 9.5f
+        color = Color.argb(0xE8, 0x0F, 0x17, 0x2A)
+        strokeWidth = 8.5f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
     private val paintArrowColor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeWidth = 5.5f
+        strokeWidth = 4.8f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -160,7 +162,7 @@ internal class WindFieldView(
     }
     private val paintNodeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(0xF0, 0x0F, 0x17, 0x2A)
-        strokeWidth = 2.5f
+        strokeWidth = 2.2f
         style = Paint.Style.STROKE
     }
     private val paintLabelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -169,11 +171,11 @@ internal class WindFieldView(
     }
     private val paintLabelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 20f
+        textSize = 19f
         typeface = Typeface.MONOSPACE
     }
 
-    private val paintHudBg = Paint().apply { color = Color.argb(0xE0, 0x0F, 0x17, 0x2A) }
+    private val paintHudBg = Paint().apply { color = Color.argb(0xE2, 0x0F, 0x17, 0x2A) }
     private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 32f
@@ -233,9 +235,18 @@ internal class WindFieldView(
             QuadSample(pt.lat, pt.lon, scratchPoint.x.toFloat(), scratchPoint.y.toFloat(), slot, lv)
         }
 
-        // Halo locale molto leggero attorno a ciascun punto (non un muro uniforme)
+        // Distanza media tra nodi vicini per decidere se mostrare i numeri
+        val minSpacingPx = if (screenCoords.size >= 2) {
+            val first = screenCoords.first()
+            screenCoords.drop(1)
+                .minOf { hypot((it.px - first.px).toDouble(), (it.py - first.py).toDouble()) }
+        } else {
+            999.0
+        }
+        val showLabels = minSpacingPx >= 64.0
+
         if (dirtyHeatmap) {
-            renderLocalHalos(screenCoords)
+            renderLocalHalos(screenCoords, minSpacingPx)
             dirtyHeatmap = false
         }
         heatmapBitmap?.let { bmp ->
@@ -250,12 +261,12 @@ internal class WindFieldView(
 
             val dir = s.level.dirDeg
             if (dir != null) {
-                val len = (24.0 + speed * 1.1).coerceAtMost(96.0).toFloat()
+                val len = (14.0 + speed * 0.65).coerceIn(14.0, 56.0).toFloat()
                 val rad = ((dir + 180.0) % 360.0) * PI / 180.0
                 val ex = s.px + (sin(rad) * len).toFloat()
                 val ey = s.py - (cos(rad) * len).toFloat()
 
-                val headLen = 16f
+                val headLen = 12f
                 val leftRad = rad + PI * 0.82
                 val rightRad = rad - PI * 0.82
                 val p = Path().apply {
@@ -270,28 +281,30 @@ internal class WindFieldView(
                 canvas.drawPath(p, paintArrowColor)
             }
 
-            canvas.drawCircle(s.px, s.py, 8.5f, paintNodeFill)
-            canvas.drawCircle(s.px, s.py, 8.5f, paintNodeStroke)
+            canvas.drawCircle(s.px, s.py, 7f, paintNodeFill)
+            canvas.drawCircle(s.px, s.py, 7f, paintNodeStroke)
 
-            val kmhTxt = "${speed.roundToInt()}"
-            val tw = paintLabelText.measureText(kmhTxt)
-            canvas.drawRoundRect(
-                s.px - tw / 2f - 6f,
-                s.py + 12f,
-                s.px + tw / 2f + 6f,
-                s.py + 38f,
-                6f,
-                6f,
-                paintLabelBg
-            )
-            canvas.drawText(kmhTxt, s.px - tw / 2f, s.py + 32f, paintLabelText)
+            if (showLabels) {
+                val kmhTxt = "${speed.roundToInt()}"
+                val tw = paintLabelText.measureText(kmhTxt)
+                canvas.drawRoundRect(
+                    s.px - tw / 2f - 5f,
+                    s.py + 10f,
+                    s.px + tw / 2f + 5f,
+                    s.py + 34f,
+                    5f,
+                    5f,
+                    paintLabelBg
+                )
+                canvas.drawText(kmhTxt, s.px - tw / 2f, s.py + 29f, paintLabelText)
+            }
         }
 
         proj.toPixels(GeoPoint(centerLat, centerLon), scratchPoint)
         canvas.drawCircle(
             scratchPoint.x.toFloat(),
             scratchPoint.y.toFloat(),
-            18f,
+            16f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 style = Paint.Style.STROKE
@@ -335,14 +348,14 @@ internal class WindFieldView(
         canvas.drawText("80+ km/h", width - 160f, barTop - 8f, paintSmall)
     }
 
-    private fun renderLocalHalos(coords: List<QuadSample>) {
+    private fun renderLocalHalos(coords: List<QuadSample>, spacingPx: Double) {
         val bmp = heatmapBitmap ?: return
         val bw = bmp.width
         val bh = bmp.height
         val pixels = IntArray(bw * bh)
         val scaleX = width.toDouble() / bw.coerceAtLeast(1)
         val scaleY = height.toDouble() / bh.coerceAtLeast(1)
-        val radius = 58.0
+        val radius = (spacingPx * 0.65).coerceIn(32.0, 95.0)
         val r2Max = radius * radius
 
         val pts = coords.map {
@@ -361,7 +374,7 @@ internal class WindFieldView(
                     val d2 = dx * dx + dy * dy
                     if (d2 >= r2Max) continue
                     val falloff = 1.0 - (d2 / r2Max)
-                    val alpha = (falloff * falloff * 0x72).toInt().coerceIn(0, 0x72)
+                    val alpha = (falloff * falloff * 0x6A).toInt().coerceIn(0, 0x6A)
                     if (alpha > bestAlpha) {
                         bestAlpha = alpha
                         bestColor = IconCh1Client.windColorArgb(speed)
