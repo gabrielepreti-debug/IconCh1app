@@ -22,6 +22,7 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
@@ -69,7 +70,7 @@ class WindMapActivity : AppCompatActivity() {
             setTileSource(topoTiles)
             setMultiTouchControls(false)
             isClickable = false
-            controller.setZoom(11.3)
+            controller.setZoom(11.9)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -95,7 +96,6 @@ class WindMapActivity : AppCompatActivity() {
 
         setContentView(root)
 
-        // Griglia 20x20 su 30 km (~1,5 km nominali tra nodi)
         thread(name = "WindGridFetch20x20") {
             val grid = IconCh1Client.fetchWindGrid(
                 centerLat = lat,
@@ -149,7 +149,7 @@ internal class WindFieldView(
     private var movedTotal = 0f
     private val stepPx = 90f
 
-    private val paintScrim = Paint().apply { color = Color.argb(0x20, 0x0B, 0x11, 0x20) }
+    private val paintScrim = Paint().apply { color = Color.argb(0x1C, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val paintArrowOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -163,9 +163,7 @@ internal class WindFieldView(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val paintNodeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
+    private val paintNodeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val paintNodeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(0xE8, 0x0F, 0x17, 0x2A)
         strokeWidth = 1.8f
@@ -180,7 +178,6 @@ internal class WindFieldView(
         textSize = 18f
         typeface = Typeface.MONOSPACE
     }
-
     private val paintHudBg = Paint().apply { color = Color.argb(0xE4, 0x0F, 0x17, 0x2A) }
     private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -192,9 +189,16 @@ internal class WindFieldView(
         textSize = 23f
         typeface = Typeface.MONOSPACE
     }
+    private val paintCenterRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+    }
 
-    private var heatmapBitmap: Bitmap? = null
-    private var dirtyHeatmap = true
+    @Volatile
+    private var haloBitmap: Bitmap? = null
+    private val renderingHalo = AtomicBoolean(false)
+    private var lastHaloKey = ""
     private val scratchPoint = Point()
 
     fun setGrid(newGrid: List<GridPointWind>) {
@@ -202,19 +206,15 @@ internal class WindFieldView(
         if (grid.isNotEmpty()) {
             hourIndex = grid.first().slots.indexOfFirst { it.tag == "ORA" }.coerceAtLeast(0)
         }
-        dirtyHeatmap = true
+        lastHaloKey = ""
+        scheduleHaloRender()
         invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        heatmapBitmap?.recycle()
-        heatmapBitmap = if (w > 0 && h > 0) {
-            Bitmap.createBitmap((w / 3).coerceAtLeast(1), (h / 3).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        } else {
-            null
-        }
-        dirtyHeatmap = true
+        lastHaloKey = ""
+        scheduleHaloRender()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -228,11 +228,7 @@ internal class WindFieldView(
             return
         }
 
-        val samples = grid.mapNotNull { pt ->
-            val slot = pt.slots.getOrNull(hourIndex) ?: pt.slots.lastOrNull() ?: return@mapNotNull null
-            val lv = slot.levels.getOrNull(levelIndex) ?: slot.levels.lastOrNull() ?: return@mapNotNull null
-            Triple(pt, slot, lv)
-        }
+        val samples = collectSamples()
         if (samples.isEmpty()) return
 
         val proj = mapView.projection
@@ -241,17 +237,20 @@ internal class WindFieldView(
             QuadSample(pt.lat, pt.lon, scratchPoint.x.toFloat(), scratchPoint.y.toFloat(), slot, lv)
         }
 
+        val haloKey = "${width}x${height}_${hourIndex}_${levelIndex}_${screenCoords.size}"
+        if (haloKey != lastHaloKey) {
+            scheduleHaloRender(screenCoords, haloKey)
+        }
+
+        haloBitmap?.let { bmp ->
+            if (!bmp.isRecycled) {
+                canvas.drawBitmap(bmp, null, Rect(0, 0, width, height), paintBitmap)
+            }
+        }
+
         val neighborDistPx = estimateNeighborSpacingPx(screenCoords)
         val showLabels = neighborDistPx >= 72.0
         val drawEvery = if (neighborDistPx < 20.0) 2 else 1
-
-        if (dirtyHeatmap) {
-            renderLocalHalos(screenCoords, neighborDistPx)
-            dirtyHeatmap = false
-        }
-        heatmapBitmap?.let { bmp ->
-            canvas.drawBitmap(bmp, null, Rect(0, 0, width, height), paintBitmap)
-        }
 
         for ((idx, s) in screenCoords.withIndex()) {
             if (drawEvery > 1 && idx % drawEvery != 0) continue
@@ -303,16 +302,7 @@ internal class WindFieldView(
         }
 
         proj.toPixels(GeoPoint(centerLat, centerLon), scratchPoint)
-        canvas.drawCircle(
-            scratchPoint.x.toFloat(),
-            scratchPoint.y.toFloat(),
-            16f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 5f
-            }
-        )
+        canvas.drawCircle(scratchPoint.x.toFloat(), scratchPoint.y.toFloat(), 16f, paintCenterRing)
 
         val sampleSlot = samples.first().second
         val centerLv = samples.minByOrNull {
@@ -350,6 +340,94 @@ internal class WindFieldView(
         canvas.drawText("80+ km/h", width - 160f, barTop - 8f, paintSmall)
     }
 
+    private fun collectSamples(): List<Triple<GridPointWind, HourSlot, LevelWind>> {
+        if (grid.isEmpty()) return emptyList()
+        return grid.mapNotNull { pt ->
+            val slot = pt.slots.getOrNull(hourIndex) ?: pt.slots.lastOrNull() ?: return@mapNotNull null
+            val lv = slot.levels.getOrNull(levelIndex) ?: slot.levels.lastOrNull() ?: return@mapNotNull null
+            Triple(pt, slot, lv)
+        }
+    }
+
+    private fun scheduleHaloRender(
+        precomputed: List<QuadSample>? = null,
+        key: String? = null
+    ) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0 || grid.isEmpty()) return
+        if (!renderingHalo.compareAndSet(false, true)) return
+
+        val coords = precomputed ?: run {
+            val samples = collectSamples()
+            if (samples.isEmpty()) {
+                renderingHalo.set(false)
+                return
+            }
+            val proj = mapView.projection
+            val ptScratch = Point()
+            samples.map { (pt, slot, lv) ->
+                proj.toPixels(GeoPoint(pt.lat, pt.lon), ptScratch)
+                QuadSample(pt.lat, pt.lon, ptScratch.x.toFloat(), ptScratch.y.toFloat(), slot, lv)
+            }
+        }
+        val targetKey = key ?: "${w}x${h}_${hourIndex}_${levelIndex}_${coords.size}"
+
+        thread(name = "HaloRenderWorker") {
+            try {
+                val bw = (w / 7).coerceAtLeast(1)
+                val bh = (h / 7).coerceAtLeast(1)
+                val pixels = IntArray(bw * bh)
+                val scaleX = w.toDouble() / bw.coerceAtLeast(1)
+                val scaleY = h.toDouble() / bh.coerceAtLeast(1)
+                val spacingPx = estimateNeighborSpacingPx(coords)
+                val radius = (spacingPx * 0.95).coerceIn(14.0, 48.0)
+                val r2Max = radius * radius
+
+                val pts = coords.map {
+                    Triple(it.px / scaleX, it.py / scaleY, IconCh1Client.windColorArgb(it.level.speedKmh ?: 0.0))
+                }
+
+                for (y in 0 until bh) {
+                    val ny = y.toDouble()
+                    for (x in 0 until bw) {
+                        val nx = x.toDouble()
+                        var bestColor = 0
+                        var bestAlpha = 0
+                        for ((px, py, col) in pts) {
+                            val dx = nx - px
+                            val dy = ny - py
+                            val d2 = dx * dx + dy * dy
+                            if (d2 >= r2Max) continue
+                            val falloff = 1.0 - (d2 / r2Max)
+                            val alpha = (falloff * falloff * 0x52).toInt().coerceIn(0, 0x52)
+                            if (alpha > bestAlpha) {
+                                bestAlpha = alpha
+                                bestColor = col
+                            }
+                        }
+                        if (bestAlpha > 0) {
+                            pixels[y * bw + x] = (bestAlpha shl 24) or (bestColor and 0x00FFFFFF)
+                        }
+                    }
+                }
+
+                val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(pixels, 0, bw, 0, 0, bw, bh)
+                }
+                post {
+                    val old = haloBitmap
+                    haloBitmap = bmp
+                    lastHaloKey = targetKey
+                    old?.recycle()
+                    invalidate()
+                }
+            } finally {
+                renderingHalo.set(false)
+            }
+        }
+    }
+
     private fun estimateNeighborSpacingPx(coords: List<QuadSample>): Double {
         if (coords.size < 2) return 999.0
         val step = max(1, coords.size / 40)
@@ -371,46 +449,6 @@ internal class WindFieldView(
             i += step
         }
         return if (distances.isEmpty()) 48.0 else distances.average()
-    }
-
-    private fun renderLocalHalos(coords: List<QuadSample>, spacingPx: Double) {
-        val bmp = heatmapBitmap ?: return
-        val bw = bmp.width
-        val bh = bmp.height
-        val pixels = IntArray(bw * bh)
-        val scaleX = width.toDouble() / bw.coerceAtLeast(1)
-        val scaleY = height.toDouble() / bh.coerceAtLeast(1)
-        val radius = (spacingPx * 0.95).coerceIn(18.0, 72.0)
-        val r2Max = radius * radius
-
-        val pts = coords.map {
-            Triple(it.px / scaleX, it.py / scaleY, it.level.speedKmh ?: 0.0)
-        }
-
-        for (y in 0 until bh) {
-            val ny = y.toDouble()
-            for (x in 0 until bw) {
-                val nx = x.toDouble()
-                var bestColor = 0
-                var bestAlpha = 0
-                for ((px, py, speed) in pts) {
-                    val dx = nx - px
-                    val dy = ny - py
-                    val d2 = dx * dx + dy * dy
-                    if (d2 >= r2Max) continue
-                    val falloff = 1.0 - (d2 / r2Max)
-                    val alpha = (falloff * falloff * 0x58).toInt().coerceIn(0, 0x58)
-                    if (alpha > bestAlpha) {
-                        bestAlpha = alpha
-                        bestColor = IconCh1Client.windColorArgb(speed)
-                    }
-                }
-                if (bestAlpha > 0) {
-                    pixels[y * bw + x] = (bestAlpha shl 24) or (bestColor and 0x00FFFFFF)
-                }
-            }
-        }
-        bmp.setPixels(pixels, 0, bw, 0, 0, bw, bh)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -435,12 +473,10 @@ internal class WindFieldView(
                 if (gestureAxis == 'X' && abs(dx) >= stepPx) {
                     hourIndex = (hourIndex + if (dx < 0) 1 else -1).coerceIn(0, maxHours - 1)
                     lastStepX = event.x
-                    dirtyHeatmap = true
                     invalidate()
                 } else if (gestureAxis == 'Y' && abs(dy) >= stepPx) {
                     levelIndex = (levelIndex + if (dy < 0) 1 else -1).coerceIn(0, levelNames.lastIndex)
                     lastStepY = event.y
-                    dirtyHeatmap = true
                     invalidate()
                 }
                 return true
