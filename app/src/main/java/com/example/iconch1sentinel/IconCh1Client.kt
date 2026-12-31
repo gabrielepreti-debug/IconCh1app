@@ -13,13 +13,23 @@ import kotlin.math.roundToInt
 
 enum class FoehnLevel { OK, WARN, FOEHN }
 
-data class HourSlot(
+data class LevelWind(
     val label: String,
-    val windKmh: Double?,
-    val gustKmh: Double?,
-    val dirDeg: Double?,
+    val approxMeters: Int,
+    val speedKmh: Double?,
+    val dirDeg: Double?
+)
+
+data class HourSlot(
+    val tag: String,
+    val timeLabel: String,
+    val wind10mKmh: Double?,
+    val gust10mKmh: Double?,
+    val dir10mDeg: Double?,
     val rhPct: Double?,
-    val tempC: Double?
+    val tempC: Double?,
+    val capeJkg: Double?,
+    val levels: List<LevelWind>
 )
 
 data class IconCh1Snapshot(
@@ -30,13 +40,9 @@ data class IconCh1Snapshot(
     val windDirectionDeg: Double?,
     val windGustsKmh: Double?,
     val capeJkg: Double?,
-    val wind850Kmh: Double?,
-    val dir850Deg: Double?,
-    val wind700Kmh: Double?,
-    val dir700Deg: Double?,
     val foehnLevel: FoehnLevel,
     val foehnReason: String,
-    val windowSlots: List<HourSlot>,
+    val slots: List<HourSlot>,
     val rawSummary: String,
     val isError: Boolean = false
 )
@@ -49,8 +55,11 @@ object IconCh1Client {
             "https://api.open-meteo.com/v1/forecast" +
                 "?latitude=%.4f&longitude=%.4f" +
                 "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cape" +
-                "&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m," +
-                "wind_speed_850hPa,wind_direction_850hPa,wind_speed_700hPa,wind_direction_700hPa" +
+                "&hourly=temperature_2m,relative_humidity_2m,cape,wind_speed_10m,wind_direction_10m,wind_gusts_10m," +
+                "wind_speed_925hPa,wind_direction_925hPa," +
+                "wind_speed_850hPa,wind_direction_850hPa," +
+                "wind_speed_700hPa,wind_direction_700hPa," +
+                "wind_speed_600hPa,wind_direction_600hPa" +
                 "&models=icon_seamless&wind_speed_unit=kmh&forecast_days=2&timezone=auto",
             latitude,
             longitude
@@ -88,18 +97,19 @@ object IconCh1Client {
 
             val hTemp = hourly?.optJSONArray("temperature_2m")
             val hRh = hourly?.optJSONArray("relative_humidity_2m")
+            val hCape = hourly?.optJSONArray("cape")
             val hWind = hourly?.optJSONArray("wind_speed_10m")
             val hDir = hourly?.optJSONArray("wind_direction_10m")
             val hGust = hourly?.optJSONArray("wind_gusts_10m")
+
+            val hW925 = hourly?.optJSONArray("wind_speed_925hPa")
+            val hD925 = hourly?.optJSONArray("wind_direction_925hPa")
             val hW850 = hourly?.optJSONArray("wind_speed_850hPa")
             val hD850 = hourly?.optJSONArray("wind_direction_850hPa")
             val hW700 = hourly?.optJSONArray("wind_speed_700hPa")
             val hD700 = hourly?.optJSONArray("wind_direction_700hPa")
-
-            val wind850 = hW850.optDoubleAt(idx) ?: wind
-            val dir850 = hD850.optDoubleAt(idx) ?: dir
-            val wind700 = hW700.optDoubleAt(idx)
-            val dir700 = hD700.optDoubleAt(idx)
+            val hW600 = hourly?.optJSONArray("wind_speed_600hPa")
+            val hD600 = hourly?.optJSONArray("wind_direction_600hPa")
 
             val slots = mutableListOf<HourSlot>()
             if (times != null && idx >= 0) {
@@ -108,48 +118,51 @@ object IconCh1Client {
                     val i = idx + delta
                     if (i in 0 until times.length()) {
                         val hh = times.optString(i).substringAfter("T", "").take(5)
+                        val w10 = if (delta == 0) (wind ?: hWind.optDoubleAt(i)) else hWind.optDoubleAt(i)
+                        val d10 = if (delta == 0) (dir ?: hDir.optDoubleAt(i)) else hDir.optDoubleAt(i)
+                        val g10 = if (delta == 0) (gusts ?: hGust.optDoubleAt(i)) else hGust.optDoubleAt(i)
+                        val rSlot = if (delta == 0) (rh ?: hRh.optDoubleAt(i)) else hRh.optDoubleAt(i)
+                        val tSlot = if (delta == 0) (temp ?: hTemp.optDoubleAt(i)) else hTemp.optDoubleAt(i)
+                        val cSlot = if (delta == 0) (cape ?: hCape.optDoubleAt(i)) else hCape.optDoubleAt(i)
+
+                        val levels = listOf(
+                            LevelWind("10m", 10, w10, d10),
+                            LevelWind("~800m", 800, hW925.optDoubleAt(i), hD925.optDoubleAt(i)),
+                            LevelWind("~1500m", 1500, hW850.optDoubleAt(i), hD850.optDoubleAt(i)),
+                            LevelWind("~3000m", 3000, hW700.optDoubleAt(i), hD700.optDoubleAt(i)),
+                            LevelWind("~4200m", 4200, hW600.optDoubleAt(i), hD600.optDoubleAt(i))
+                        )
+
                         slots.add(
                             HourSlot(
-                                label = if (hh.isNotEmpty()) "$tag($hh)" else tag,
-                                windKmh = hWind.optDoubleAt(i),
-                                gustKmh = hGust.optDoubleAt(i),
-                                dirDeg = hDir.optDoubleAt(i),
-                                rhPct = hRh.optDoubleAt(i),
-                                tempC = hTemp.optDoubleAt(i)
+                                tag = tag,
+                                timeLabel = hh,
+                                wind10mKmh = w10,
+                                gust10mKmh = g10,
+                                dir10mDeg = d10,
+                                rhPct = rSlot,
+                                tempC = tSlot,
+                                capeJkg = cSlot,
+                                levels = levels
                             )
                         )
                     }
                 }
             }
 
+            val currentSlot = slots.firstOrNull { it.tag == "ORA" } ?: slots.firstOrNull()
+            val crestLevel = currentSlot?.levels?.firstOrNull { it.approxMeters == 1500 && it.speedKmh != null }
+                ?: currentSlot?.levels?.firstOrNull { it.approxMeters == 3000 && it.speedKmh != null }
+
             val (foehnLevel, foehnReason) = evaluateFoehn(
-                gustKmh = gusts ?: hGust.optDoubleAt(idx),
-                wind850Kmh = wind850,
-                dir850Deg = dir850,
-                dir10Deg = dir,
-                rhPct = rh ?: hRh.optDoubleAt(idx)
+                gustKmh = gusts ?: currentSlot?.gust10mKmh,
+                windCrestKmh = crestLevel?.speedKmh ?: wind,
+                dirCrestDeg = crestLevel?.dirDeg ?: dir,
+                rhPct = rh ?: currentSlot?.rhPct
             )
 
-            val shortTime = obsTime?.substringAfter("T", "")?.take(5) ?: "--:--"
-            val dirTxt = dir?.let { "${degToCompass(it)} ${it.roundToInt()}°" } ?: "--"
-            val w850Txt = wind850?.let {
-                "${it.roundToInt()}km/h ${dir850?.let { d -> degToCompass(d) } ?: ""}"
-            } ?: "n/d"
-            val w700Txt = wind700?.let {
-                "${it.roundToInt()}km/h ${dir700?.let { d -> degToCompass(d) } ?: ""}"
-            } ?: "n/d"
-
-            val line1 = "[$foehnLevel $shortTime] 10m ${wind?.roundToInt() ?: "--"} (g ${gusts?.roundToInt() ?: "--"}) $dirTxt | RH ${rh?.roundToInt() ?: "--"}% | ${temp?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}°C | CAPE ${cape?.roundToInt() ?: "--"}"
-            val line2 = "850hPa: $w850Txt  |  700hPa: $w700Txt"
-            val line3 = if (slots.isNotEmpty()) {
-                slots.joinToString("  ") { s ->
-                    "${s.label.substringBefore("(")}:${s.windKmh?.roundToInt() ?: "--"}/${s.gustKmh?.roundToInt() ?: "--"}"
-                }
-            } else {
-                ""
-            }
-
-            val summary = listOfNotNull(line1, line2, line3.takeIf { it.isNotBlank() }).joinToString("\n")
+            val summary = currentSlot?.let { formatSlotText(foehnLevel, it, "") }
+                ?: "ICON-CH1 | Nessun dato orario"
 
             IconCh1Snapshot(
                 observedTime = obsTime,
@@ -159,13 +172,9 @@ object IconCh1Client {
                 windDirectionDeg = dir,
                 windGustsKmh = gusts,
                 capeJkg = cape,
-                wind850Kmh = wind850,
-                dir850Deg = dir850,
-                wind700Kmh = wind700,
-                dir700Deg = dir700,
                 foehnLevel = foehnLevel,
                 foehnReason = foehnReason,
-                windowSlots = slots,
+                slots = slots,
                 rawSummary = summary,
                 isError = false
             )
@@ -176,18 +185,26 @@ object IconCh1Client {
         }
     }
 
+    fun formatSlotText(level: FoehnLevel, slot: HourSlot, fetchStamp: String): String {
+        val header = "[$level ${slot.tag} ${slot.timeLabel}] g ${slot.gust10mKmh?.roundToInt() ?: "--"} | RH ${slot.rhPct?.roundToInt() ?: "--"}% | ${slot.tempC?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}°C | CAPE ${slot.capeJkg?.roundToInt() ?: "--"}"
+        val profile = slot.levels.joinToString(" | ") { lv ->
+            val v = lv.speedKmh?.roundToInt()?.toString() ?: "n/d"
+            val d = lv.dirDeg?.let { degToCompass16(it) } ?: ""
+            "${lv.label}:$v $d".trim()
+        }
+        return if (fetchStamp.isNotBlank()) "$header\n$profile  (fetch $fetchStamp)" else "$header\n$profile"
+    }
+
     private fun evaluateFoehn(
         gustKmh: Double?,
-        wind850Kmh: Double?,
-        dir850Deg: Double?,
-        dir10Deg: Double?,
+        windCrestKmh: Double?,
+        dirCrestDeg: Double?,
         rhPct: Double?
     ): Pair<FoehnLevel, String> {
-        val crestWind = wind850Kmh ?: 0.0
+        val crestWind = windCrestKmh ?: 0.0
         val gust = gustKmh ?: 0.0
         val rh = rhPct ?: 100.0
-        val dCrest = dir850Deg ?: dir10Deg
-        val isFoehnSector = dCrest != null && (dCrest in 300.0..360.0 || dCrest in 0.0..95.0)
+        val isFoehnSector = dirCrestDeg != null && (dirCrestDeg in 300.0..360.0 || dirCrestDeg in 0.0..95.0)
 
         return when {
             isFoehnSector && (crestWind >= 40.0 || gust >= 45.0) && rh <= 45.0 ->
@@ -208,9 +225,15 @@ object IconCh1Client {
         return 0
     }
 
-    private fun degToCompass(deg: Double): String {
-        val dirs = arrayOf("N", "NE", "E", "SE", "S", "SO", "O", "NO")
-        val idx = (((deg % 360.0) + 360.0) % 360.0 / 45.0).roundToInt() % 8
+    fun degToCompass16(deg: Double): String {
+        val dirs = arrayOf(
+            "N", "NNE", "NE", "ENE",
+            "E", "ESE", "SE", "SSE",
+            "S", "SSO", "SO", "OSO",
+            "O", "ONO", "NO", "NNO"
+        )
+        val norm = ((deg % 360.0) + 360.0) % 360.0
+        val idx = ((norm + 11.25) / 22.5).toInt() % 16
         return dirs[idx]
     }
 
@@ -234,13 +257,9 @@ object IconCh1Client {
         windDirectionDeg = null,
         windGustsKmh = null,
         capeJkg = null,
-        wind850Kmh = null,
-        dir850Deg = null,
-        wind700Kmh = null,
-        dir700Deg = null,
         foehnLevel = FoehnLevel.OK,
         foehnReason = msg,
-        windowSlots = emptyList(),
+        slots = emptyList(),
         rawSummary = "ICON-CH1 | $msg",
         isError = true
     )
