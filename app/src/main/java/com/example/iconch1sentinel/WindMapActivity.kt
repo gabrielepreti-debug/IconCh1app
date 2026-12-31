@@ -70,7 +70,7 @@ class WindMapActivity : AppCompatActivity() {
             setTileSource(topoTiles)
             setMultiTouchControls(false)
             isClickable = false
-            controller.setZoom(11.9)
+            controller.setZoom(12.2)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -149,7 +149,7 @@ internal class WindFieldView(
     private var movedTotal = 0f
     private val stepPx = 90f
 
-    private val paintScrim = Paint().apply { color = Color.argb(0x1C, 0x0B, 0x11, 0x20) }
+    private val paintScrim = Paint().apply { color = Color.argb(0x12, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val paintArrowOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -204,7 +204,8 @@ internal class WindFieldView(
     fun setGrid(newGrid: List<GridPointWind>) {
         grid = newGrid
         if (grid.isNotEmpty()) {
-            hourIndex = grid.first().slots.indexOfFirst { it.tag == "ORA" }.coerceAtLeast(0)
+            val oraIdx = grid.first().slots.indexOfFirst { it.tag == "ORA" }
+            hourIndex = if (oraIdx >= 0) oraIdx else 0
         }
         lastHaloKey = ""
         scheduleHaloRender()
@@ -309,11 +310,12 @@ internal class WindFieldView(
             abs(it.first.lat - centerLat) + abs(it.first.lon - centerLon)
         }?.third
         val lvlLabel = levelNames.getOrElse(levelIndex) { "LVL" }
+        val timeText = sampleSlot.timeLabel.ifBlank { "--:--" }
         val info = String.format(
             Locale.US,
             "%s %s | %s | %.0f km/h %s",
             sampleSlot.tag,
-            sampleSlot.timeLabel,
+            timeText,
             lvlLabel,
             centerLv?.speedKmh ?: 0.0,
             centerLv?.dirDeg?.let { IconCh1Client.degToCompass16(it) } ?: "--"
@@ -375,8 +377,8 @@ internal class WindFieldView(
 
         thread(name = "HaloRenderWorker") {
             try {
-                val bw = (w / 7).coerceAtLeast(1)
-                val bh = (h / 7).coerceAtLeast(1)
+                val bw = (w / 8).coerceAtLeast(1)
+                val bh = (h / 8).coerceAtLeast(1)
                 val pixels = IntArray(bw * bh)
                 val scaleX = w.toDouble() / bw.coerceAtLeast(1)
                 val scaleY = h.toDouble() / bh.coerceAtLeast(1)
