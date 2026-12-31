@@ -1,14 +1,20 @@
 package com.example.iconch1sentinel
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -19,9 +25,11 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class OverlayService : Service() {
 
@@ -29,37 +37,117 @@ class OverlayService : Service() {
     private var overlayView: TextView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
+    private var locationManager: LocationManager? = null
     private var fetchThread: HandlerThread? = null
     private var fetchHandler: Handler? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var currentLat = 45.05
     private var currentLon = 7.36
-    private var lastSummary = "ICON-CH1: caricamento..."
+    private var lastFetchLat: Double? = null
+    private var lastFetchLon: Double? = null
 
-    private val refreshIntervalMs = 5 * 60 * 1000L
+    private var cachedSlots: List<HourSlot> = emptyList()
+    private var carouselIndex = 0
+    private var lastFetchStamp = ""
+    private var lastSummary = "ICON-CH1: caricamento..."
+    private var lastHourKey = ""
+    private var lastLevel = FoehnLevel.OK
+
+    private val tickIntervalMs = 60 * 1000L
+    private val carouselIntervalMs = 2000L
+    private val moveThresholdMeters = 2000f
+    private val gpsMinTimeMs = 2 * 60 * 1000L
+    private val gpsMinDistanceM = 500f
+
+    private val hourKeyFormat = SimpleDateFormat("yyyy-MM-dd HH", Locale.getDefault())
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
-    private val refreshRunnable = object : Runnable {
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            currentLat = location.latitude
+            currentLon = location.longitude
+
+            val prevLat = lastFetchLat
+            val prevLon = lastFetchLon
+            if (prevLat == null || prevLon == null) {
+                triggerFetch(force = true)
+                return
+            }
+
+            val results = FloatArray(1)
+            Location.distanceBetween(prevLat, prevLon, currentLat, currentLon, results)
+            if (results[0] >= moveThresholdMeters) {
+                triggerFetch(force = true)
+            }
+        }
+
+        @Deprecated("Deprecated in Android API")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) = Unit
+    }
+
+    private val tickRunnable = object : Runnable {
         override fun run() {
-            val lat = currentLat
-            val lon = currentLon
-            fetchHandler?.post {
-                try {
-                    val snapshot = IconCh1Client.fetchCurrent(lat, lon)
-                    val stamp = timeFormat.format(Date())
-                    lastSummary = "${snapshot.rawSummary} | $stamp"
-                } catch (_: Exception) {
-                    val stamp = timeFormat.format(Date())
-                    lastSummary = "$lastSummary (err $stamp)"
+            val nowHourKey = hourKeyFormat.format(Date())
+            if (nowHourKey != lastHourKey) {
+                triggerFetch(force = true)
+            }
+            mainHandler.postDelayed(this, tickIntervalMs)
+        }
+    }
+
+    private val carouselRunnable = object : Runnable {
+        override fun run() {
+            if (cachedSlots.isNotEmpty()) {
+                val slot = cachedSlots[carouselIndex % cachedSlots.size]
+                lastSummary = IconCh1Client.formatSlotText(lastLevel, slot, lastFetchStamp)
+                overlayView?.apply {
+                    text = lastSummary
+                    setBackgroundColor(levelColor(lastLevel))
                 }
-                val textToShow = lastSummary
-                mainHandler.post {
-                    overlayView?.text = textToShow
+                carouselIndex = (carouselIndex + 1) % cachedSlots.size
+            }
+            mainHandler.postDelayed(this, carouselIntervalMs)
+        }
+    }
+
+    private fun triggerFetch(force: Boolean) {
+        val lat = currentLat
+        val lon = currentLon
+        fetchHandler?.post {
+            val snapshot = IconCh1Client.fetchCurrent(lat, lon)
+            val stamp = timeFormat.format(Date())
+            if (!snapshot.isError && snapshot.slots.isNotEmpty()) {
+                lastFetchLat = lat
+                lastFetchLon = lon
+                lastHourKey = hourKeyFormat.format(Date())
+                lastLevel = snapshot.foehnLevel
+                lastFetchStamp = stamp
+                cachedSlots = snapshot.slots
+                carouselIndex = snapshot.slots.indexOfFirst { it.tag == "ORA" }.coerceAtLeast(0)
+                val activeSlot = cachedSlots[carouselIndex]
+                lastSummary = IconCh1Client.formatSlotText(lastLevel, activeSlot, lastFetchStamp)
+                carouselIndex = (carouselIndex + 1) % cachedSlots.size
+            } else if (force || lastHourKey.isEmpty()) {
+                lastSummary = "$lastSummary  |  ${snapshot.foehnReason} @$stamp"
+            }
+            val textToShow = lastSummary
+            val bgColor = levelColor(lastLevel)
+            mainHandler.post {
+                overlayView?.apply {
+                    text = textToShow
+                    setBackgroundColor(bgColor)
                 }
             }
-            mainHandler.postDelayed(this, refreshIntervalMs)
         }
+    }
+
+    private fun levelColor(level: FoehnLevel): Int = when (level) {
+        FoehnLevel.OK -> 0xD9111827.toInt()
+        FoehnLevel.WARN -> 0xE678350F.toInt()
+        FoehnLevel.FOEHN -> 0xE67F1D1D.toInt()
     }
 
     override fun onCreate() {
@@ -69,16 +157,75 @@ class OverlayService : Service() {
 
         fetchThread = HandlerThread("IconCh1FetchThread").apply { start() }
         fetchHandler = Handler(fetchThread!!.looper)
+
+        startLocationUpdates()
+        mainHandler.postDelayed(carouselRunnable, carouselIntervalMs)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prevLat = currentLat
+        val prevLon = currentLon
         intent?.let {
             currentLat = it.getDoubleExtra(EXTRA_LAT, currentLat)
             currentLon = it.getDoubleExtra(EXTRA_LON, currentLon)
         }
-        mainHandler.removeCallbacks(refreshRunnable)
-        mainHandler.post(refreshRunnable)
+        val coordsChanged = currentLat != prevLat || currentLon != prevLon
+        if (coordsChanged || lastHourKey.isEmpty()) {
+            triggerFetch(force = true)
+        }
+        mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.postDelayed(tickRunnable, tickIntervalMs)
         return START_STICKY
+    }
+
+    private fun startLocationUpdates() {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        locationManager = lm
+
+        val providers = buildList {
+            if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+        }
+
+        val lastKnown = providers.mapNotNull { provider ->
+            try {
+                lm.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            }
+        }.maxByOrNull { it.time }
+
+        if (lastKnown != null) {
+            currentLat = lastKnown.latitude
+            currentLon = lastKnown.longitude
+            if (lastHourKey.isEmpty()) {
+                triggerFetch(force = true)
+            }
+        }
+
+        for (provider in providers) {
+            try {
+                lm.requestLocationUpdates(
+                    provider,
+                    gpsMinTimeMs,
+                    gpsMinDistanceM,
+                    locationListener,
+                    Looper.getMainLooper()
+                )
+            } catch (_: SecurityException) {
+                // Ignora se il sistema blocca l'accesso in background
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -98,7 +245,7 @@ class OverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("ICON-CH1 Sentinel")
-            .setContentText("Overlay meteo attivo")
+            .setContentText("Overlay meteo + GPS attivo")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setOngoing(true)
             .build()
@@ -107,7 +254,8 @@ class OverlayService : Service() {
             startForeground(
                 1,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             )
         } else {
             startForeground(1, notification)
@@ -141,9 +289,9 @@ class OverlayService : Service() {
         val tv = TextView(this).apply {
             text = lastSummary
             setTextColor(Color.WHITE)
-            setBackgroundColor(0xCC111827.toInt())
+            setBackgroundColor(levelColor(lastLevel))
             setPadding(24, 14, 24, 14)
-            textSize = 13f
+            textSize = 11.5f
             setOnTouchListener(object : View.OnTouchListener {
                 private var initialX = 0
                 private var initialY = 0
@@ -164,7 +312,7 @@ class OverlayService : Service() {
                         MotionEvent.ACTION_MOVE -> {
                             val dx = (event.rawX - initialTouchX).toInt()
                             val dy = (event.rawY - initialTouchY).toInt()
-                            if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) {
+                            if (abs(dx) > 8 || abs(dy) > 8) {
                                 moved = true
                             }
                             params.x = (initialX + dx).coerceAtLeast(0)
@@ -174,8 +322,7 @@ class OverlayService : Service() {
                         }
                         MotionEvent.ACTION_UP -> {
                             if (!moved) {
-                                mainHandler.removeCallbacks(refreshRunnable)
-                                mainHandler.post(refreshRunnable)
+                                triggerFetch(force = true)
                                 v.performClick()
                             }
                             return true
@@ -191,7 +338,12 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(refreshRunnable)
+        mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.removeCallbacks(carouselRunnable)
+        try {
+            locationManager?.removeUpdates(locationListener)
+        } catch (_: Exception) {
+        }
         fetchThread?.quitSafely()
         overlayView?.let { view ->
             windowManager?.removeViewImmediate(view)
