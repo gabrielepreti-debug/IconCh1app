@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -55,7 +56,7 @@ class OverlayService : Service() {
     private var lastLevel = FoehnLevel.OK
 
     private val tickIntervalMs = 60 * 1000L
-    private val carouselIntervalMs = 2000L
+    private val carouselIntervalMs = 6000L
     private val moveThresholdMeters = 2000f
     private val gpsMinTimeMs = 2 * 60 * 1000L
     private val gpsMinDistanceM = 500f
@@ -290,8 +291,10 @@ class OverlayService : Service() {
             text = lastSummary
             setTextColor(Color.WHITE)
             setBackgroundColor(levelColor(lastLevel))
-            setPadding(24, 14, 24, 14)
-            textSize = 11.5f
+            setPadding(20, 12, 20, 12)
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setHorizontallyScrolling(false)
             setOnTouchListener(object : View.OnTouchListener {
                 private var initialX = 0
                 private var initialY = 0
