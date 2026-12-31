@@ -49,23 +49,24 @@ class WindMapActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        val cartoDark = XYTileSource(
-            "CartoDark",
+        // Sostituisci con un provider tile che non richieda API key (o tile locali in cache)
+        val fallbackTiles = XYTileSource(
+            "OpenTopoMap",
             0,
-            18,
+            17,
             256,
             ".png",
             arrayOf(
-                "https://a.basemaps.cartocdn.com/dark_all/",
-                "https://b.basemaps.cartocdn.com/dark_all/",
-                "https://c.basemaps.cartocdn.com/dark_all/"
+                "https://a.tile.opentopomap.org/",
+                "https://b.tile.opentopomap.org/",
+                "https://c.tile.opentopomap.org/"
             )
         )
 
         val map = MapView(this).apply {
-            setTileSource(cartoDark)
+            setTileSource(fallbackTiles)
             setMultiTouchControls(true)
-            controller.setZoom(9.5)
+            controller.setZoom(7.8)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -92,7 +93,7 @@ class WindMapActivity : AppCompatActivity() {
         setContentView(root)
 
         thread(name = "WindGridFetch") {
-            val grid = IconCh1Client.fetchWindGrid(lat, lon)
+            val grid = IconCh1Client.fetchWindGrid(lat, lon, stepDeg = 0.28)
             runOnUiThread { overlay.setGrid(grid) }
         }
     }
@@ -140,14 +141,14 @@ internal class WindFieldView(
     private var isTwoFinger = false
     private val stepPx = 110f
 
-    private val paintScrim = Paint().apply { color = Color.argb(0x55, 0x0B, 0x11, 0x20) }
+    private val paintScrim = Paint().apply { color = Color.argb(0x38, 0x0B, 0x11, 0x20) }
     private val paintBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paintGrid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(0x99, 0xFF, 0xFF, 0xFF)
+        color = Color.argb(0xAA, 0xFF, 0xFF, 0xFF)
         strokeWidth = 2f
     }
     private val paintArrow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(0xF8, 0xF8, 0xFA, 0xFC)
+        color = Color.argb(0xFA, 0xF8, 0xFA, 0xFC)
         strokeWidth = 4.5f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -317,7 +318,7 @@ internal class WindFieldView(
                     den += w
                 }
                 val c = IconCh1Client.windColorArgb(num / den)
-                pixels[y * bw + x] = (0xBE shl 24) or (c and 0x00FFFFFF)
+                pixels[y * bw + x] = (0x88 shl 24) or (c and 0x00FFFFFF)
             }
         }
         bmp.setPixels(pixels, 0, bw, 0, 0, bw, bh)
