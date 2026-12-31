@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
+import android.content.pm.ServiceInfo
 
 class OverlayService : Service() {
     private var windowManager: WindowManager? = null
@@ -23,6 +24,16 @@ class OverlayService : Service() {
     }
 
     private fun startForegroundNotification() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                1,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(1, notification)
+                }
+                
         val channelId = "icon_ch1_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
