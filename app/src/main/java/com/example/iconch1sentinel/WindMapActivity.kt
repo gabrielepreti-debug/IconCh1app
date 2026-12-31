@@ -27,6 +27,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -68,7 +69,7 @@ class WindMapActivity : AppCompatActivity() {
             setTileSource(topoTiles)
             setMultiTouchControls(false)
             isClickable = false
-            controller.setZoom(10.8)
+            controller.setZoom(11.3)
             controller.setCenter(GeoPoint(lat, lon))
         }
         mapView = map
@@ -94,13 +95,13 @@ class WindMapActivity : AppCompatActivity() {
 
         setContentView(root)
 
-        // Griglia 20x20 (massimo consentito) su ~55 km di finestra
+        // Griglia 20x20 su 30 km (~1,5 km nominali tra nodi)
         thread(name = "WindGridFetch20x20") {
             val grid = IconCh1Client.fetchWindGrid(
                 centerLat = lat,
                 centerLon = lon,
                 gridSize = 20,
-                spanKm = 55.0
+                spanKm = 30.0
             )
             runOnUiThread { overlay.setGrid(grid) }
         }
@@ -329,7 +330,7 @@ internal class WindFieldView(
         )
         canvas.drawRect(0f, 0f, width.toFloat(), 138f, paintHudBg)
         canvas.drawText(info, 24f, 60f, paintText)
-        canvas.drawText("20x20 (~55km) | <-/-> Ora  ^/v Quota", 24f, 108f, paintSmall)
+        canvas.drawText("20x20 (~30km) | <-/-> Ora  ^/v Quota", 24f, 108f, paintSmall)
 
         canvas.drawRect(width - 126f, 18f, width - 18f, 108f, Paint().apply { color = Color.argb(0xFF, 0x99, 0x1B, 0x1B) })
         canvas.drawText("X", width - 84f, 74f, paintText)
