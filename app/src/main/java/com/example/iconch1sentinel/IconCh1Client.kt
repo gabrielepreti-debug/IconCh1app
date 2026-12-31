@@ -32,7 +32,8 @@ data class LevelWind(
     val speedKmh: Double?,
     val gustKmh: Double? = null,
     val dirDeg: Double?,
-    val tempC: Double? = null
+    val tempC: Double? = null,
+    val layerAfter: LayerStability? = null
 )
 
 data class HourSlot(
@@ -176,19 +177,19 @@ object IconCh1Client {
                         val t600 = hT600.optDoubleAt(i)
 
                         val zSfc = ((elevationM ?: 0) + 2).toDouble()
-                        val layers = buildList {
-                            addLayerIfValid(this, "S-925", tSlot, zSfc, t925, z925.toDouble())
-                            addLayerIfValid(this, "925-850", t925, z925.toDouble(), t850, z850.toDouble())
-                            addLayerIfValid(this, "850-700", t850, z850.toDouble(), t700, z700.toDouble())
-                            addLayerIfValid(this, "700-600", t700, z700.toDouble(), t600, z600.toDouble())
-                        }
+                        val layerS925 = makeLayer("→925", tSlot, zSfc, t925, z925.toDouble())
+                        val layer925to850 = makeLayer("→850", t925, z925.toDouble(), t850, z850.toDouble())
+                        val layer850to700 = makeLayer("→700", t850, z850.toDouble(), t700, z700.toDouble())
+                        val layer700to600 = makeLayer("→600", t700, z700.toDouble(), t600, z600.toDouble())
+
+                        val layers = listOfNotNull(layerS925, layer925to850, layer850to700, layer700to600)
 
                         val levels = listOf(
-                            LevelWind("10m", elevationM?.plus(10) ?: 10, w10, g10, d10, tSlot),
-                            LevelWind("${z925}m", z925, hW925.optDoubleAt(i), null, hD925.optDoubleAt(i), t925),
-                            LevelWind("${z850}m", z850, hW850.optDoubleAt(i), null, hD850.optDoubleAt(i), t850),
-                            LevelWind("${z700}m", z700, hW700.optDoubleAt(i), null, hD700.optDoubleAt(i), t700),
-                            LevelWind("${z600}m", z600, hW600.optDoubleAt(i), null, hD600.optDoubleAt(i), t600)
+                            LevelWind("10m", elevationM?.plus(10) ?: 10, w10, g10, d10, tSlot, layerS925),
+                            LevelWind("${z925}m", z925, hW925.optDoubleAt(i), null, hD925.optDoubleAt(i), t925, layer925to850),
+                            LevelWind("${z850}m", z850, hW850.optDoubleAt(i), null, hD850.optDoubleAt(i), t850, layer850to700),
+                            LevelWind("${z700}m", z700, hW700.optDoubleAt(i), null, hD700.optDoubleAt(i), t700, layer700to600),
+                            LevelWind("${z600}m", z600, hW600.optDoubleAt(i), null, hD600.optDoubleAt(i), t600, null)
                         )
 
                         val lapse = computeLapseRateCPerKm(
@@ -262,17 +263,15 @@ object IconCh1Client {
         }
     }
 
-    private fun addLayerIfValid(
-        target: MutableList<LayerStability>,
+    private fun makeLayer(
         label: String,
         tLow: Double?,
         zLowM: Double,
         tHigh: Double?,
         zHighM: Double
-    ) {
-        val lapse = computeLapseRateCPerKm(tLow, zLowM, tHigh, zHighM) ?: return
-        val cls = classifyLapse(lapse)
-        target.add(LayerStability(label, lapse, cls))
+    ): LayerStability? {
+        val lapse = computeLapseRateCPerKm(tLow, zLowM, tHigh, zHighM) ?: return null
+        return LayerStability(label, lapse, classifyLapse(lapse))
     }
 
     private fun classifyLapse(lapseCPerKm: Double): StabilityClass = when {
@@ -305,31 +304,21 @@ object IconCh1Client {
             slot.cloudBaseAglM != null -> "Cu +${slot.cloudBaseAglM}m"
             else -> "Cu n/d"
         }
-        val layersTxt = slot.layerStabilities.joinToString(" ") { "${it.label}:${it.stability.tag}" }
+        val stampPart = if (fetchStamp.isNotBlank()) "  @$fetchStamp" else ""
+        val header = "[$level ${slot.tag} ${slot.timeLabel}] RH ${slot.rhPct?.roundToInt() ?: "--"}% T2 ${slot.tempC?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}° $baseTxt CAPE $capeTxt CIN $cinTxt Γ$lapseTxt$stampPart"
 
-        val header = "[$level ${slot.tag} ${slot.timeLabel}] RH ${slot.rhPct?.roundToInt() ?: "--"}% | ${slot.tempC?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}°C | Γ $lapseTxt | $baseTxt | CAPE $capeTxt CIN $cinTxt"
-
-        val formattedLevels = slot.levels.map { lv ->
+        val levelLines = slot.levels.map { lv ->
             val v = lv.speedKmh?.roundToInt()?.toString() ?: "n/d"
             val speedPart = if (lv.gustKmh != null) "$v/${lv.gustKmh.roundToInt()}" else v
-            val d = lv.dirDeg?.let { degToCompass16(it) } ?: ""
-            val t = lv.tempC?.let { "${it.roundToInt()}°" } ?: ""
-            "${lv.label}:$speedPart $d $t".trim()
+            val d = lv.dirDeg?.let { degToCompass16(it) } ?: "--"
+            val t = lv.tempC?.let { "${it.roundToInt()}°" } ?: "--"
+            val stab = lv.layerAfter?.let { layer ->
+                "  ${layer.label}:${layer.stability.tag}(${String.format(Locale.US, "%.1f", layer.lapseCPerKm)})"
+            } ?: ""
+            "${lv.label.padEnd(5)} $speedPart km/h  ${d.padEnd(3)}  ${t.padStart(3)}$stab"
         }
 
-        val lowLine = formattedLevels.take(3).joinToString(" | ")
-        val highPart = formattedLevels.drop(3).joinToString(" | ")
-        val tail = if (fetchStamp.isNotBlank()) "  (fetch $fetchStamp)" else ""
-        val highLine = listOfNotNull(
-            highPart.takeIf { it.isNotEmpty() },
-            layersTxt.takeIf { it.isNotEmpty() }
-        ).joinToString("  ||  ")
-
-        return if (highLine.isNotEmpty()) {
-            "$header\n$lowLine\n$highLine$tail"
-        } else {
-            "$header\n$lowLine$tail"
-        }
+        return (listOf(header) + levelLines).joinToString("\n")
     }
 
     private fun evaluateFoehn(
