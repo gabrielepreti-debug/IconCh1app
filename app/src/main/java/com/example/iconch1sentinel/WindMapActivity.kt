@@ -25,9 +25,9 @@ class WindMapActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Configuration.getInstance().userAgentValue = packageName
+        Configuration.getInstance().userAgentValue = "ICON-CH1-Sentinel/2.0 (github.com/gabrielepreti-debug/IconCh1app)"
         map = MapView(this).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            setTileSource(TileSourceFactory.OpenTopo)
             setMultiTouchControls(true)
             controller.setZoom(11.5)
             controller.setCenter(GeoPoint(
