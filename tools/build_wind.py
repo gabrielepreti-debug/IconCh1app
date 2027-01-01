@@ -5,7 +5,7 @@ from scipy.spatial import cKDTree
 from meteodatalab import ogd_api
 
 # La tua zona di volo: modifica qui
-LAT0, LAT1, LON0, LON1, STEP = 45.5, 46.5, 8.5, 10.5, 0.01
+LAT0, LAT1, LON0, LON1, STEP = 44.5, 45.7, 6.6, 8.2, 0.01
 ALT = [1000, 1500, 2000, 2500, 3000, 3500]   # metri slm
 HOURS = 12
 COLL = "ogd-forecasting-icon-ch1"
