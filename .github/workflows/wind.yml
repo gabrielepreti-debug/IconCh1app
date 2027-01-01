@@ -1,0 +1,27 @@
+name: Vento ICON-CH1
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 2,5,8,11,14,17,20,23 * * *"
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install meteodata-lab scipy requests eccodes
+      - run: python tools/build_wind.py
+      - name: Pubblica sul ramo "dati"
+        run: |
+          cd out
+          git init -q -b dati
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add .
+          git commit -qm "dati vento"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" dati
