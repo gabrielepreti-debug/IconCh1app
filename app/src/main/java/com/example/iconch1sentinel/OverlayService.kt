@@ -54,6 +54,7 @@ class OverlayService : Service() {
     private var lastFetchStamp = ""
     private var lastSummary = "ICON-CH1: caricamento..."
     private var lastHourKey = ""
+    @Volatile private var windTable = "CH1: carico..."
     private var lastLevel = FoehnLevel.OK
 
     private val tickIntervalMs = 60 * 1000L
@@ -106,7 +107,7 @@ class OverlayService : Service() {
                 val slot = cachedSlots[carouselIndex % cachedSlots.size]
                 lastSummary = IconCh1Client.formatSlotText(lastLevel, slot, lastFetchStamp)
                 overlayView?.apply {
-                    text = lastSummary
+                    text = "$windTable\n$lastSummary"
                     setBackgroundColor(levelColor(lastLevel))
                 }
                 carouselIndex = (carouselIndex + 1) % cachedSlots.size
@@ -135,7 +136,8 @@ class OverlayService : Service() {
             } else if (force || lastHourKey.isEmpty()) {
                 lastSummary = "$lastSummary  |  ${snapshot.foehnReason} @$stamp"
             }
-            val textToShow = lastSummary
+            windTable = WindData.table(lat, lon)
+            val textToShow = "$windTable\n$lastSummary"
             val bgColor = levelColor(lastLevel)
             mainHandler.post {
                 overlayView?.apply {
@@ -298,7 +300,7 @@ class OverlayService : Service() {
             setTextColor(Color.WHITE)
             setBackgroundColor(levelColor(lastLevel))
             setPadding(20, 12, 20, 12)
-            textSize = 10f
+            textSize = 13f
             typeface = Typeface.MONOSPACE
             setHorizontallyScrolling(false)
             visibility = if (suppressedFlag) View.GONE else View.VISIBLE
